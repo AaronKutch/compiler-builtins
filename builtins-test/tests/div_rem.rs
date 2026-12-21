@@ -231,25 +231,6 @@ const ZERO_DIV: ZeroDiv = cfg_select! {
     _ => ZeroDiv::Saturate,
 };
 
-/// Functions that are replaced by compiler-rt's implementations with the `c` feature, which can differ from our choices
-const REPLACED_BY_C: &[&str] = cfg_select! {
-    // these call `__aeabi_idiv0` with 0 instead of the saturating quotient
-    all(
-        feature = "c",
-        target_arch = "arm",
-        not(any(target_vendor = "apple", target_env = "msvc"))
-    ) =>
-    &[
-        "__udivmodsi4",
-        "__udivsi3",
-        "__umodsi3",
-        "__divmodsi4",
-        "__divsi3",
-        "__modsi3",
-    ],
-    _ => &[]
-};
-
 /// Returns the expected quotient
 fn expected_quo<I: Int>(n: I) -> I {
     match ZERO_DIV {
@@ -278,7 +259,8 @@ fn expected_quo<I: Int>(n: I) -> I {
 /// A division by zero to test
 struct ZeroDivCase {
     name: String,
-    /// Divides by zero and formats the quotient and remainder that the function returns
+    /// Divides by zero. To make this easy and because there are only a few cases anyways, just use
+    /// formatted strings of the quotient and remainder that the function returns.
     run: Box<dyn Fn() -> String>,
     /// The expected output of `run` if division by zero does not trap
     expected: String,
@@ -413,11 +395,6 @@ fn zero_div_cases() -> Vec<ZeroDivCase> {
             },
         ));
     }
-    cases.retain(|case| {
-        !REPLACED_BY_C
-            .iter()
-            .any(|f| case.name.starts_with(&format!("{f}(")))
-    });
     cases
 }
 
@@ -439,9 +416,9 @@ mod trap {
     /// The exit code of `zero_div_child` after `SIGTRAP`
     const SIGTRAP_EXIT_CODE: i32 = 98;
 
-    /// NOTE:  On MIPS, QEMU's user mode loses the break code and delivers `SIGTRAP` instead (`generate_exception_break` in
-    /// `target/mips/tcg/translate.c` stores the code in `error_code`, but then raises the exception
-    /// with an `error_code` of 0, as of QEMU 11.1.2
+    /// NOTE: On MIPS, QEMU's user mode loses the break code and delivers `SIGTRAP` instead
+    /// (`generate_exception_break` in `target/mips/tcg/translate.c` stores the code in
+    /// `error_code`, but then raises the exception with an `error_code` of 0, as of QEMU 11.1.2)
     const MIPS: bool = cfg!(any(
         target_arch = "mips",
         target_arch = "mips32r6",
@@ -563,9 +540,10 @@ fn run_trapping_case(i: usize) -> Option<String> {
         None
     } else {
         Some(format!(
-            "expected a trap, found {} with the output:\n{}",
+            "expected a trap, found {} with the output:\n{}\n{}",
             output.status,
-            String::from_utf8_lossy(&output.stdout)
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
         ))
     }
 }
