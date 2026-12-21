@@ -277,10 +277,8 @@ fn expected_quo<I: Int>(n: I) -> I {
 
 /// A division by zero to test
 struct ZeroDivCase {
-    /// The function and its arguments
     name: String,
-    /// Divides by zero and formats the quotient and remainder that the function returns, for the
-    /// functions that return them
+    /// Divides by zero and formats the quotient and remainder that the function returns
     run: Box<dyn Fn() -> String>,
     /// The expected output of `run` if division by zero does not trap
     expected: String,
@@ -288,13 +286,13 @@ struct ZeroDivCase {
 
 impl ZeroDivCase {
     fn new<T: Debug + 'static>(
-        f: &str,
-        n: T,
+        name: &str,
+        numerator: T,
         expected: (Option<T>, Option<T>),
         run: impl Fn() -> (Option<T>, Option<T>) + 'static,
     ) -> Self {
         Self {
-            name: format!("{f}({n:?}, 0)"),
+            name: format!("{name}({numerator:?}, 0)"),
             run: Box::new(move || format!("{:?}", run())),
             expected: format!("{expected:?}"),
         }
@@ -438,9 +436,12 @@ mod trap {
 
     /// The exit code of `zero_div_child` after `SIGFPE`
     const SIGFPE_EXIT_CODE: i32 = 97;
-    /// The exit code of `zero_div_child` after `SIGTRAP`, on MIPS
+    /// The exit code of `zero_div_child` after `SIGTRAP`
     const SIGTRAP_EXIT_CODE: i32 = 98;
 
+    /// NOTE:  On MIPS, QEMU's user mode loses the break code and delivers `SIGTRAP` instead (`generate_exception_break` in
+    /// `target/mips/tcg/translate.c` stores the code in `error_code`, but then raises the exception
+    /// with an `error_code` of 0, as of QEMU 11.1.2
     const MIPS: bool = cfg!(any(
         target_arch = "mips",
         target_arch = "mips32r6",
@@ -449,12 +450,6 @@ mod trap {
     ));
 
     /// The exit codes of `zero_div_child` that mean that it trapped as expected.
-    ///
-    /// On MIPS, Linux delivers `SIGFPE` for the `break 7` of `zero_div_fn`, but QEMU's user mode
-    /// loses the break code and delivers `SIGTRAP` instead (`generate_exception_break` in
-    /// `target/mips/tcg/translate.c` stores the code in `error_code`, but then raises the exception
-    /// with an `error_code` of 0, as of QEMU 11.1.2; the same happens for the `teq` that GCC and
-    /// LLVM use), so `SIGTRAP` is accepted there as well.
     pub const EXIT_CODES: &[i32] = if MIPS {
         &[SIGFPE_EXIT_CODE, SIGTRAP_EXIT_CODE]
     } else {
@@ -492,8 +487,7 @@ mod trap {
 
 #[cfg(windows)]
 mod trap {
-    /// The exit codes of `zero_div_child` that mean that it trapped as expected: that of the
-    /// integer division by zero exception (`STATUS_INTEGER_DIVIDE_BY_ZERO`)
+    /// `STATUS_INTEGER_DIVIDE_BY_ZERO`
     pub const EXIT_CODES: &[i32] = &[0xC0000094_u32 as i32];
 
     #[link(name = "kernel32")]
@@ -509,8 +503,22 @@ mod trap {
     }
 }
 
-/// Runs the case of `zero_div_cases` with the index `i` in `zero_div_child` in a subprocess, and
-/// returns a description of the problem if it did not trap
+/// Divides by zero for `zero_div` when it is run in a subprocess, and does nothing otherwise
+#[test]
+fn zero_div_child() {
+    let Some(i) = std::env::var_os(ZERO_DIV_CASE) else {
+        return;
+    };
+    let i: usize = i.to_str().unwrap().parse().unwrap();
+    #[cfg(any(unix, windows))]
+    trap::install();
+    let found = (zero_div_cases()[i].run)();
+    println!("did not trap: {found}");
+    std::process::exit(NO_TRAP_EXIT_CODE);
+}
+
+/// Runs `zero_div_cases` with case index `i` in `zero_div_child` in a subprocess.
+/// Returns a description of the problem if it did not trap.
 #[cfg(any(unix, windows))]
 fn run_trapping_case(i: usize) -> Option<String> {
     let exe = std::env::current_exe().unwrap();
@@ -570,7 +578,7 @@ fn run_trapping_case(_: usize) -> Option<String> {
 #[test]
 fn zero_div() {
     if ZERO_DIV == ZeroDiv::Trap && cfg!(not(any(unix, windows))) {
-        eprintln!("skipping `zero_div`, since traps are only detected on Unix-likes and Windows");
+        eprintln!("skipping `zero_div`, only running trap detection on Unix-likes and Windows");
         return;
     }
     let mut failures = Vec::new();
@@ -591,20 +599,6 @@ fn zero_div() {
             failures.join("\n")
         );
     }
-}
-
-/// Divides by zero for `zero_div` when it is run in a subprocess, and does nothing otherwise
-#[test]
-fn zero_div_child() {
-    let Some(i) = std::env::var_os(ZERO_DIV_CASE) else {
-        return;
-    };
-    let i: usize = i.to_str().unwrap().parse().unwrap();
-    #[cfg(any(unix, windows))]
-    trap::install();
-    let found = (zero_div_cases()[i].run)();
-    println!("did not trap: {found}");
-    std::process::exit(NO_TRAP_EXIT_CODE);
 }
 
 macro_rules! float {

@@ -80,7 +80,8 @@ mod asymmetric;
 /// Some ABIs allow multiple choices in what to return, but whenever allowed, we returned our
 /// saturating quotient, and were always able to return the original numerator as remainder.
 /// In case the execution environment resumes after the trap or a function doesn't actually diverge,
-/// the saturating quotient is returned.
+/// the saturating quotient is returned. In many cases there isn't a well defined ABI, but we try to
+/// follow preexisting conventions.
 #[cold]
 #[allow(unused_variables)]
 pub fn zero_div_fn<T>(quo: T) -> T
@@ -105,7 +106,7 @@ where
         // through with whatever the unsigned division returns, and negates the quotient if there
         // was a signed difference. This means that for a positive input, `!T::ZERO` is returned,
         // and for the negative input, that is negated resulting in `T::ONE`. We decide to follow
-        // this so that in principle the compiler could omit the checks. Note that `compiler-builtins` currently implement `__udivmodqi4` and `__udivmodhi4` this way for AVR.
+        // this so that in principle the compiler could omit the checks. Note that `compiler-builtins` currently implements `__udivmodqi4` and `__udivmodhi4` this way for AVR.
         target_arch = "avr" => {
             if quo < T::ZERO {
                 T::ONE
