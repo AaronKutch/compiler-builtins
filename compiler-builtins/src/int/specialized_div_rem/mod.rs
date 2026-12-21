@@ -119,100 +119,9 @@ where
             // SAFETY: `unreachable` only traps
             unsafe { core::arch::asm!("unreachable", options(noreturn, nomem, nostack)) }
         }
-        // ARM EABI: "If an integer or long long division helper function is called upon to divide
-        // by 0, it should return as quotient the value returned by a call to __aeabi_idiv0 or
-        // __aeabi_ldiv0, respectively. A *divmod helper should return as remainder either 0 or the
-        // original numerator. ... [The *div0 functions can return the value passed to them as a
-        // parameter, or a fixed value, or raise a signal or exception] ... Out of line
-        // implementations of the *div and *divmod functions call *div0 with the following parameter
-        // values. [and it describes the saturating quotient]"
-        // (https://github.com/ARM-software/abi-aa/blob/main/rtabi32/rtabi32.rst#division-by-zero).
-        // Meaning that we must call the `*div0` functions with the saturating quotient, and that
-        // our weak `*div0` symbols are allowed be the identity function. compiler-rt
-        // (`lib/builtins/arm/aeabi_div0.c`) and libgcc for bare metal (`L_dvmd_tls` in
-        // `libgcc/config/arm/lib1funcs.S`) do this. libgcc for GNU/Linux (`L_dvmd_lnx`) instead
-        // calls `raise(SIGFPE)`. There are no 128 bit helpers in the RTABI, so the saturating
-        // quotient is used directly for those.
-        all(
-            target_arch = "arm",
-            not(any(target_vendor = "apple", target_env = "msvc"))
-        ) => {
-            // technically `unsafe` because it is allowed to unwind
-            #[cfg(feature = "unmangled-names")]
-            unsafe extern "aapcs" {
-                fn __aeabi_idiv0(return_value: i32) -> i32;
-                fn __aeabi_ldiv0(return_value: i64) -> i64;
-            }
-            #[cfg(not(feature = "unmangled-names"))]
-            use crate::arm::{__aeabi_idiv0, __aeabi_ldiv0};
-
-            #[allow(unused_unsafe)]
-            let quo = unsafe {
-                match T::BITS {
-                    32 => {
-                        let quo = __aeabi_idiv0(<T as CastInto<i32>>::cast_lossy(quo));
-                        <T as CastFrom<i32>>::cast_from_lossy(quo)
-                    }
-                    64 => {
-                        let quo = __aeabi_ldiv0(<T as CastInto<i64>>::cast_lossy(quo));
-                        <T as CastFrom<i64>>::cast_from_lossy(quo)
-                    }
-                    _ => quo,
-                }
-            };
-            quo
-        }
-        // Windows on 32 bit ARM: LLVM guards the divisors of calls to the division functions of
-        // the Windows runtime (`__rt_udiv`, `__rt_udiv64`, etc.) with `ARMISD::WIN__DBZCHK`, which
-        // branches to `__brkdiv0` (`udf #249`, see `LowerDIV_Windows`, `ExpandDIV_Windows`, and
-        // `EmitLowered__dbzchk` in `llvm/lib/Target/ARM/ARMISelLowering.cpp`), and Windows raises
-        // an integer division by zero exception for it. compiler-builtins is only used for 128 bit
-        // division here.
-        all(target_arch = "arm", target_env = "msvc") => {
-            // SAFETY: `udf #249` only traps
-            unsafe { core::arch::asm!("udf #249", options(nomem, nostack)) };
-            quo
-        }
-        // Windows on AArch64: MSVC guards divisors with `brk #0xf004`, "The divide-by-zero
-        // breakpoint is emitted by the compiler if it detects a zero denominator" (The Old New
-        // Thing, "The AArch64 processor (aka arm64), part 19: Miscellaneous instructions",
-        // https://devblogs.microsoft.com/oldnewthing/20220822-00/?p=107032).
-        all(
-            any(target_arch = "aarch64", target_arch = "arm64ec"),
-            target_os = "windows"
-        ) => {
-            // SAFETY: `brk #0xf004` only traps
-            unsafe { core::arch::asm!("brk #0xf004", options(nomem, nostack)) };
-            quo
-        }
-        // AArch64: `UDIV` and `SDIV` write zero for a zero divisor (Arm Architecture Reference
-        // Manual for A-profile architecture, `UDIV` and `SDIV`). There is not a remainder
-        // instruction, but the standard computation `numerator - (0 * divisor)` results in the
-        // right value for us.
-        target_arch = "aarch64" => T::ZERO,
-        // x86: `DIV` and `IDIV` raise a divide error exception (#DE) for a zero divisor (Intel 64
-        // and IA-32 Architectures Software Developer's Manual, Volume 2, `DIV`), which Linux
-        // reports as `SIGFPE` with `FPE_INTDIV` (`exc_divide_error` in `arch/x86/kernel/traps.c`)
-        // and Windows as `STATUS_INTEGER_DIVIDE_BY_ZERO`. libgcc's division functions do the same,
-        // since they "Divide intentionally by zero" (`libgcc/libgcc2.c`).
-        any(target_arch = "x86", target_arch = "x86_64") => {
-            // SAFETY: only `eax` and `edx` can be modified
-            unsafe {
-                core::arch::asm!(
-                    "xor eax, eax",
-                    "div eax",
-                    out("eax") _,
-                    out("edx") _,
-                    options(nomem, nostack),
-                )
-            };
-            quo
-        }
-        // SPARC: software trap 2 (`ST_DIV0`) is the integer division by zero trap, which libgcc
-        // uses for division without hardware division (`ta 0x2 ! ST_DIV0` in
-        // `libgcc/config/sparc/lb1spc.S`), and which Linux handles like the division by zero trap
+        // SPARC: libgcc uses software trap 2 (`ST_DIV0` in `libgcc/config/sparc/lb1spc.S`), which Linux handles like the division by zero trap
         // of the hardware division instructions (`tl0_divz` and `tl0_div0` in
-        // `arch/sparc/kernel/ttable_64.S`), raising `SIGFPE` with `FPE_INTDIV`.
+        // `linux/arch/sparc/kernel/ttable_64.S`), raising `SIGFPE` with `FPE_INTDIV`.
         any(target_arch = "sparc", target_arch = "sparc64") => {
             // SAFETY: `ta 2` only traps
             unsafe { core::arch::asm!("ta 2", options(nomem, nostack)) };
@@ -234,6 +143,24 @@ where
         ) => {
             // SAFETY: `break 7` only traps
             unsafe { core::arch::asm!("break 7", options(nomem, nostack)) };
+            quo
+        }
+        // x86: `DIV` and `IDIV` raise a divide error exception (#DE) for a zero divisor (Intel 64
+        // and IA-32 Architectures Software Developer's Manual, Volume 2, `DIV`), which Linux
+        // reports as `SIGFPE` with `FPE_INTDIV` (`exc_divide_error` in `arch/x86/kernel/traps.c`)
+        // and Windows as `STATUS_INTEGER_DIVIDE_BY_ZERO`. libgcc's division functions do the same,
+        // since they "Divide intentionally by zero" (`libgcc/libgcc2.c`).
+        any(target_arch = "x86", target_arch = "x86_64") => {
+            // SAFETY: only `eax` and `edx` can be modified
+            unsafe {
+                core::arch::asm!(
+                    "xor eax, eax",
+                    "div eax",
+                    out("eax") _,
+                    out("edx") _,
+                    options(nomem, nostack),
+                )
+            };
             quo
         }
         // s390x: the division instructions raise a fixed-point divide exception for a zero
@@ -294,15 +221,70 @@ where
             // code
             unsafe { core::arch::asm!("ill", ".ascii \"DIV0\"", options(noreturn, nomem, nostack)) }
         }
-        // Apple on 32 bit ARM does not use RTABI.
+        // Windows on AArch64: MSVC triggers `STATUS_INTEGER_DIVIDE_BY_ZERO` through `brk #0xf004`. See https://devblogs.microsoft.com/oldnewthing/20220822-00/?p=107032 (yes this is only officially documented in a blog post) and Wine's conforming behavior against 0xf004 at `dlls/ntdll/unix/signal_arm64.c`
+        all(
+            any(target_arch = "aarch64", target_arch = "arm64ec"),
+            target_os = "windows"
+        ) => {
+            // SAFETY: `brk #0xf004` only traps
+            unsafe { core::arch::asm!("brk #0xf004", options(nomem, nostack)) };
+            quo
+        }
+        // AArch64: `UDIV` and `SDIV` write zero for a zero divisor (Arm Architecture Reference
+        // Manual for A-profile architecture, `UDIV` and `SDIV`). There is not a remainder
+        // instruction, but the standard computation `numerator - (0 * divisor)` results in the
+        // right value for us.
+        target_arch = "aarch64" => T::ZERO,
+        // ARM EABI: "If an integer or long long division helper function is called upon to divide
+        // by 0, it should return as quotient the value returned by a call to __aeabi_idiv0 or
+        // __aeabi_ldiv0, respectively. A *divmod helper should return as remainder either 0 or the
+        // original numerator. ... [The *div0 functions can return the value passed to them as a
+        // parameter, or a fixed value, or raise a signal or exception] ... Out of line
+        // implementations of the *div and *divmod functions call *div0 with the following parameter
+        // values. [and it describes the saturating quotient]"
+        // (https://github.com/ARM-software/abi-aa/blob/main/rtabi32/rtabi32.rst#division-by-zero).
+        // Meaning that we must call the `*div0` functions with the saturating quotient, and that
+        // our weak `*div0` symbols are allowed be the identity function. compiler-rt
+        // (`lib/builtins/arm/aeabi_div0.c`) and libgcc for bare metal (`L_dvmd_tls` in
+        // `libgcc/config/arm/lib1funcs.S`) do this. libgcc for GNU/Linux (`L_dvmd_lnx`) instead
+        // calls `raise(SIGFPE)`. There are no 128 bit helpers in the RTABI, so the saturating
+        // quotient is used directly for those.
+        all(
+            target_arch = "arm",
+            not(any(target_vendor = "apple", target_env = "msvc"))
+        ) => {
+            // technically `unsafe` because it is allowed to unwind
+            #[cfg(feature = "unmangled-names")]
+            unsafe extern "aapcs" {
+                fn __aeabi_idiv0(return_value: i32) -> i32;
+                fn __aeabi_ldiv0(return_value: i64) -> i64;
+            }
+            #[cfg(not(feature = "unmangled-names"))]
+            use crate::arm::{__aeabi_idiv0, __aeabi_ldiv0};
 
-        // Elsewhere, the result of division by zero is unspecified (e.g. "d == 0 cases are
-        // unspecified" in compiler-rt's `int_div_impl.inc`), and the saturating quotient is
-        // returned. This includes PowerPC, where the division instructions do not trap and their
-        // results are undefined (Power ISA, Book I, "Fixed-Point Arithmetic Instructions"),
-        // LoongArch, where GCC only guards divisors at `-O0` and `-Og` (`-mcheck-zero-division` in
-        // GCC's `invoke.texi`) and LLVM does not by default (`loongarch-check-zero-division` in
-        // `LoongArchOptions.td`), and Apple's 32 bit ARM targets, which do not use the RTABI.
+            #[allow(unused_unsafe)]
+            let quo = unsafe {
+                match T::BITS {
+                    32 => {
+                        let quo = __aeabi_idiv0(<T as CastInto<i32>>::cast_lossy(quo));
+                        <T as CastFrom<i32>>::cast_from_lossy(quo)
+                    }
+                    64 => {
+                        let quo = __aeabi_ldiv0(<T as CastInto<i64>>::cast_lossy(quo));
+                        <T as CastFrom<i64>>::cast_from_lossy(quo)
+                    }
+                    _ => quo,
+                }
+            };
+            quo
+        }
+        // Windows on 32 bit ARM: LLVM triggers `STATUS_INTEGER_DIVIDE_BY_ZERO`. See `LowerDIV_Windows`, `WIN__DBZCHK`, and `__brkdiv0` in `llvm-project/llvm/lib/Target/ARM/`, `0xdef9` translates to `udf #249`.
+        all(target_arch = "arm", target_env = "msvc") => {
+            // SAFETY: `udf #249` only traps
+            unsafe { core::arch::asm!("udf #249", options(nomem, nostack)) };
+            quo
+        }
+        // Apple on 32 bit ARM does not use RTABI. PowerPC does not trap and returns with an unspecified RT (Power ISA, Book I, "Fixed-Point Arithmetic Instructions"). LoongArch: "When the divisor is 0, the result can be any value, but no exception will be triggered" (LoongArch Reference Manual Volume 1). In these cases and by default, we return the saturating quotient.
         _ => quo,
     }
 }
