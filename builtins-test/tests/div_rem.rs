@@ -70,12 +70,26 @@ macro_rules! test {
                 let rhs = rhs as $iX;
                 let mut rem: $iX = 0;
                 let quo: $iX = $sdivmod(lhs, rhs, &mut rem);
-                // The remainder has the sign of `lhs`, and the quotient is negative if the signs of
-                // `lhs` and `rhs` differ (except for the wrapping `$iX::MIN / -1`), so the unsigned
-                // check is done on the magnitudes. This is done in `$uX`, so that the magnitude of
-                // `$iX::MIN` can be represented.
+                // It fortunately happens that this holds for all cases with the standard
+                // implementation of signed division. But this has the same blind spot that
+                // the unsigned case has, and we end up just inverting the standard
+                // implementation and doing the same check.
+                /*
+                assert_eq!(lhs, rhs.wrapping_mul(quo).wrapping_add(rem));
+                let incorrect_rem = if rem == 0 {
+                    false
+                } else if rhs == $iX::MIN {
+                    // `rhs.wrapping_abs()` would overflow, so handle this case
+                    // separately.
+                    (lhs.is_negative() != rem.is_negative()) || (rem == $iX::MIN)
+                } else {
+                    (lhs.is_negative() != rem.is_negative())
+                        || (rhs.wrapping_abs() <= rem.wrapping_abs())
+                };
+                */
                 let lhs_neg = lhs < 0;
                 let rhs_neg = rhs < 0;
+                // convert because of the checked ops not working with $iX::MIN
                 let mut lhs_mag = lhs as $uX;
                 let mut rhs_mag = rhs as $uX;
                 let mut quo_mag = quo as $uX;
@@ -171,61 +185,60 @@ fn divide_sparc() {
     });
 }
 
-/// How division by zero behaves on this target. See `zero_div_fn` in
-/// `compiler-builtins/src/int/specialized_div_rem/mod.rs` for the references. Whenever division
-/// by zero does not trap, the remainder is the numerator.
+/// How the quotient of division-by-zero behaves on this target. See `zero_div_fn` in
+/// `compiler-builtins/src/int/specialized_div_rem/mod.rs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // each target uses one variant
+#[allow(dead_code)]
 enum ZeroDiv {
-    /// The quotient is zero for `0 / 0`, MAX for positive numerators, and MIN for negative
-    /// numerators
+    /// the quotient saturates
     Saturate,
-    /// The quotient has all bits set
+    /// all bits set
     AllOnes,
-    /// The quotient has all bits set, except that it is 1 for negative numerators
+    /// all bits set, except that it is numerical 1 for negative numerators
     AllOnesOrOne,
-    /// The quotient is zero
+    /// all bits unset
     Zero,
-    /// Division traps
+    /// there is an exception
     Trap,
 }
 
 const ZERO_DIV: ZeroDiv = cfg_select! {
-    all(target_arch = "arm", target_env = "msvc") => ZeroDiv::Trap,
-    all(
-        any(target_arch = "aarch64", target_arch = "arm64ec"),
-        target_os = "windows"
-    ) => ZeroDiv::Trap,
-    any(target_arch = "aarch64", target_arch = "bpf") => ZeroDiv::Zero,
     any(target_arch = "riscv32", target_arch = "riscv64") => ZeroDiv::AllOnes,
+    target_arch = "bpf" => ZeroDiv::Zero,
     target_arch = "avr" => ZeroDiv::AllOnesOrOne,
     any(
-        target_arch = "x86",
-        target_arch = "x86_64",
+        target_family = "wasm",
         target_arch = "sparc",
         target_arch = "sparc64",
         target_arch = "mips",
         target_arch = "mips32r6",
         target_arch = "mips64",
         target_arch = "mips64r6",
+        target_arch = "xtensa",
+        target_arch = "x86",
+        target_arch = "x86_64",
         target_arch = "s390x",
         target_arch = "m68k",
         all(target_arch = "csky", target_feature = "hwdiv"),
-        target_arch = "xtensa",
-        target_family = "wasm",
     ) => ZeroDiv::Trap,
-    // this includes the ARM EABI, since the default `__aeabi_*div0` return their argument
+    all(
+        any(target_arch = "aarch64", target_arch = "arm64ec"),
+        target_os = "windows"
+    ) => ZeroDiv::Trap,
+    target_arch = "aarch64" => ZeroDiv::Zero,
+    all(target_arch = "arm", target_env = "msvc") => ZeroDiv::Trap,
+    // this includes the ARM EABI when using our `__aeabi_*div0`
     _ => ZeroDiv::Saturate,
 };
 
-/// Functions that are replaced by compiler-rt's implementations with the `c` feature, which
-/// differ in division by zero
-const REPLACED_BY_C: &[&str] = if cfg!(all(
-    feature = "c",
-    target_arch = "arm",
-    not(any(target_vendor = "apple", target_env = "msvc"))
-)) {
+/// Functions that are replaced by compiler-rt's implementations with the `c` feature, which can differ from our choices
+const REPLACED_BY_C: &[&str] = cfg_select! {
     // these call `__aeabi_idiv0` with 0 instead of the saturating quotient
+    all(
+        feature = "c",
+        target_arch = "arm",
+        not(any(target_vendor = "apple", target_env = "msvc"))
+    ) =>
     &[
         "__udivmodsi4",
         "__udivsi3",
@@ -233,14 +246,14 @@ const REPLACED_BY_C: &[&str] = if cfg!(all(
         "__divmodsi4",
         "__divsi3",
         "__modsi3",
-    ]
-} else {
-    &[]
+    ],
+    _ => &[]
 };
 
-/// Returns the expected quotient of `n / 0` if division by zero does not trap
+/// Returns the expected quotient
 fn expected_quo<I: Int>(n: I) -> I {
     match ZERO_DIV {
+        // saturating default for `ZeroDiv::Trap`
         ZeroDiv::Saturate | ZeroDiv::Trap => {
             if n < I::ZERO {
                 I::MIN
