@@ -77,11 +77,11 @@ mod asymmetric;
 /// contract. However, the symbols can be used directly or by code from other languages compiled
 /// into the same program.
 ///
-/// Some ABIs allow multiple choices in what to return, but whenever allowed, we returned our
-/// saturating quotient, and were always able to return the original numerator as remainder.
+/// Some ABIs allow multiple choices in what to return, but whenever allowed, we return our
+/// saturating quotient, and are always able to return the original numerator as remainder.
 /// In case the execution environment resumes after the trap or a function doesn't actually diverge,
 /// the saturating quotient is returned. In many cases there isn't a well defined ABI, but we try to
-/// follow preexisting conventions.
+/// follow preexisting conventions to return a value or raise the standard exceptions.
 #[cold]
 #[allow(unused_variables)]
 pub fn zero_div_fn<T>(quo: T) -> T
@@ -101,12 +101,14 @@ where
         // AVR: there is no ABI document. compiler-rt has inconsistent results with its generic C
         // implementations for 32 and 64 bits. libgcc (`libgcc/config/avr/lib1funcs.S`) consistently
         // returns `!T::ZERO` for the quotient and returns the dividend for unsigned divisions. The
-        // signed divisions are just like the standard `specialized-div-rem::impl_signed` except
-        // there is no division-by-zero check at the very beginning, and instead it just follows
-        // through with whatever the unsigned division returns, and negates the quotient if there
-        // was a signed difference. This means that for a positive input, `!T::ZERO` is returned,
-        // and for the negative input, that is negated resulting in `T::ONE`. We decide to follow
-        // this so that in principle the compiler could omit the checks. Note that `compiler-builtins` currently implements `__udivmodqi4` and `__udivmodhi4` this way for AVR.
+        // signed divisions are just like the standard `impl_signed` from the `specialized-div-rem`
+        // crate except there is no division-by-zero check at the very beginning, and instead it
+        // just follows through with whatever the unsigned division returns, and negates the
+        // quotient if their signs differ. This means that for a positive input, `!T::ZERO` is
+        // returned, and for the negative input, that is negated resulting in `T::ONE`. We decide to
+        // follow this so that in principle the compiler could omit the checks. Note that
+        // `compiler-builtins` currently implements `__udivmodqi4` and `__udivmodhi4` this way for
+        // AVR.
         target_arch = "avr" => {
             if quo < T::ZERO {
                 T::ONE
@@ -120,15 +122,18 @@ where
             // SAFETY: `unreachable` only traps
             unsafe { core::arch::asm!("unreachable", options(noreturn, nomem, nostack)) }
         }
-        // SPARC: libgcc uses software trap 2 (`ST_DIV0` in `libgcc/config/sparc/lb1spc.S`), which Linux reports `SIGFPE` with `FPE_INTDIV` for, just like the trap
-        // of the hardware division instructions (`tl0_divz` and `tl0_div0` in
-        // `linux/arch/sparc/kernel/ttable_64.S`).
+        // SPARC: libgcc uses software trap 2 (`ST_DIV0` in `libgcc/config/sparc/lb1spc.S`), which
+        // Linux reports `SIGFPE` with `FPE_INTDIV` for, just like the trap of the hardware division
+        // instructions (see `tl0_div0` and `tl0_divz` in `linux/arch/sparc/kernel/ttable_64.S`).
         any(target_arch = "sparc", target_arch = "sparc64") => {
             // SAFETY: `ta 2` only traps
             unsafe { core::arch::asm!("ta 2", options(nomem, nostack)) };
             quo
         }
-        // MIPS: We decide to uniformly use the `break 7` instruction. Linux reports `SIGFPE` for it (`linux/arch/mips/include/uapi/asm/break.h`). There is a trap that can be used, but only on MIPS II and above. GCC and LLVM use these (e.x. `insertDivByZeroTrap` in `llvm/lib/Target/Mips/MipsISelLowering.cpp`).
+        // MIPS: We decide to uniformly use the `break 7` instruction. Linux reports `SIGFPE` for it
+        // (`linux/arch/mips/include/uapi/asm/break.h`). There is a `teq` trap that can be used, but
+        // only on MIPS II and above. GCC and LLVM use these (e.g. `insertDivByZeroTrap` in
+        // `llvm/lib/Target/Mips/MipsISelLowering.cpp`).
         any(
             target_arch = "mips",
             target_arch = "mips32r6",
@@ -141,16 +146,18 @@ where
         }
         // Xtensa: libgcc's division functions "Use an illegal instruction to force an exception.
         // The subsequent "DIV0" string can be recognized by the exception handler to identify the
-        // real cause of the exception" (`libgcc/config/xtensa/lib1funcs.S`), which Linux has a special check for
-        // (`check_div0` in `arch/xtensa/kernel/traps.c`), raising `SIGFPE` with `FPE_INTDIV`.
+        // real cause of the exception" (`libgcc/config/xtensa/lib1funcs.S`), which Linux has a
+        // special check for (`check_div0` in `arch/xtensa/kernel/traps.c`), raising `SIGFPE` with
+        // `FPE_INTDIV`.
         target_arch = "xtensa" => {
             // SAFETY: `ill` only traps
             unsafe { core::arch::asm!("ill", ".ascii \"DIV0\"", options(noreturn, nomem, nostack)) }
         }
-        // x86: the division instructions raise a #DE exception (Intel 64
-        // and IA-32 Architectures Software Developer's Manual, Volume 2, `DIV`), which Linux
-        // reports as `SIGFPE` (`exc_divide_error` in `arch/x86/kernel/traps.c`)
-        // and Windows as `STATUS_INTEGER_DIVIDE_BY_ZERO`. We follow libgcc division functions which "Divide intentionally by zero" (`libgcc/libgcc2.c`).
+        // x86: the division instructions raise a #DE exception (Intel 64 and IA-32 Architectures
+        // Software Developer's Manual, Volume 2, `DIV`), which Linux reports as `SIGFPE`
+        // (`exc_divide_error` in `arch/x86/kernel/traps.c`) and Windows as
+        // `STATUS_INTEGER_DIVIDE_BY_ZERO`. We follow libgcc division functions which "Divide
+        // intentionally by zero" (`libgcc/libgcc2.c`).
         any(target_arch = "x86", target_arch = "x86_64") => {
             // SAFETY: only `eax` and `edx` can be modified
             unsafe {
@@ -164,9 +171,10 @@ where
             };
             quo
         }
-        // s390x: the division instructions raise a fixed-point divide exception (z/Architecture Principles of Operation, `DIVIDE LOGICAL`), which Linux reports
-        // as `SIGFPE` with `FPE_INTDIV` (`divide_exception` in `arch/s390/kernel/traps.c`).
-        // We follow libgcc division functions again in dividing intentionally by zero.
+        // s390x: the division instructions raise a fixed-point divide exception (z/Architecture
+        // Principles of Operation, `DIVIDE LOGICAL`), which Linux reports as `SIGFPE` with
+        // `FPE_INTDIV` (`divide_exception` in `arch/s390/kernel/traps.c`). We follow libgcc
+        // division functions again in dividing intentionally by zero.
         target_arch = "s390x" => {
             // SAFETY: only `r0`, `r1`, and `z` can be modified
             unsafe {
@@ -183,15 +191,16 @@ where
             };
             quo
         }
-        // m68k: the division instructions raise the zero divide exception (M68000 Family Programmer's Reference Manual, `DIVU`), which Linux reports as `SIGFPE`
-        // with `FPE_INTDIV` (`VEC_ZERODIV` in `arch/m68k/kernel/traps.c`).
+        // m68k: the division instructions raise the zero divide exception (M68000 Family
+        // Programmer's Reference Manual, `DIVU`), which Linux reports as `SIGFPE` with `FPE_INTDIV`
+        // (`VEC_ZERODIV` in `arch/m68k/kernel/traps.c`).
         target_arch = "m68k" => {
             // SAFETY: only `d0` and `d1` can be modified
             unsafe {
                 core::arch::asm!(
                     // load 0 into d1
                     "moveq #0, %d1",
-                    // Divides by d1 because of AT&T ordering, this is in-place
+                    // Divides by d1 because of Motorola ordering, this is in-place
                     "divu %d1, %d0",
                     out("d0") _,
                     out("d1") _,
@@ -200,7 +209,8 @@ where
             };
             quo
         }
-        // C-SKY: the division instructions raise the division by zero exception (C-SKY ISA Userguide), which Linux reports as `SIGFPE` with `FPE_INTDIV` (`do_trap_zdiv` in
+        // C-SKY: the division instructions raise the division by zero exception (C-SKY ISA
+        // Userguide), which Linux reports as `SIGFPE` with `FPE_INTDIV` (`do_trap_zdiv` in
         // `arch/csky/kernel/traps.c`).
         all(target_arch = "csky", target_feature = "hwdiv") => {
             // SAFETY: only `z` can be modified
@@ -215,7 +225,10 @@ where
             };
             quo
         }
-        // Windows on AArch64: MSVC triggers `STATUS_INTEGER_DIVIDE_BY_ZERO` through `brk #0xf004`. See https://devblogs.microsoft.com/oldnewthing/20220822-00/?p=107032 (yes this is only officially documented in a blog post) and Wine's conforming behavior against 0xf004 at `dlls/ntdll/unix/signal_arm64.c`
+        // Windows on AArch64: MSVC triggers `STATUS_INTEGER_DIVIDE_BY_ZERO` through `brk #0xf004`.
+        // See https://devblogs.microsoft.com/oldnewthing/20220822-00/?p=107032 (yes this is only
+        // officially documented in a blog post) and Wine's conforming behavior against 0xf004 at
+        // `dlls/ntdll/unix/signal_arm64.c`
         all(
             any(target_arch = "aarch64", target_arch = "arm64ec"),
             target_os = "windows"
@@ -224,10 +237,10 @@ where
             unsafe { core::arch::asm!("brk #0xf004", options(nomem, nostack)) };
             quo
         }
-        // All other AArch64 targets: `UDIV` and `SDIV` write zero for a zero divisor (Arm Architecture Reference
-        // Manual for A-profile architecture, `UDIV` and `SDIV`). There is not a remainder
-        // instruction, but the standard computation `numerator - (0 * divisor)` results in the
-        // right value for us.
+        // All other AArch64 targets: `UDIV` and `SDIV` write zero for a zero divisor (Arm
+        // Architecture Reference Manual for A-profile architecture, `UDIV` and `SDIV`). There is
+        // not a remainder instruction, but the standard computation `numerator - (0 * divisor)`
+        // results in the right value for us.
         target_arch = "aarch64" => T::ZERO,
         // ARM EABI: "If an integer or long long division helper function is called upon to divide
         // by 0, it should return as quotient the value returned by a call to __aeabi_idiv0 or
@@ -238,16 +251,16 @@ where
         // values. [and it describes the saturating quotient]"
         // (https://github.com/ARM-software/abi-aa/blob/main/rtabi32/rtabi32.rst#division-by-zero).
         // Meaning that we must call the `*div0` functions with the saturating quotient, and that
-        // our weak `*div0` symbols are allowed be the identity function. compiler-rt
+        // our weak `*div0` symbols are allowed to be the identity function. compiler-rt
         // (`lib/builtins/arm/aeabi_div0.c`) and libgcc for bare metal (`L_dvmd_tls` in
         // `libgcc/config/arm/lib1funcs.S`) do this. libgcc for GNU/Linux (`L_dvmd_lnx`) instead
-        // calls `raise(SIGFPE)`. There are no 128 bit helpers in the RTABI, so the saturating
-        // quotient is used directly for those.
+        // calls `raise(SIGFPE)`. We choose to not go with the SIGFPE option in this case, because
+        // it needs libc, and programs can override the symbols if they want. There are no 128 bit
+        // helpers in the RTABI, so the saturating quotient is used directly for those.
         all(
             target_arch = "arm",
             not(any(target_vendor = "apple", target_env = "msvc"))
         ) => {
-            // technically `unsafe` because it is allowed to unwind
             #[cfg(feature = "unmangled-names")]
             unsafe extern "aapcs" {
                 fn __aeabi_idiv0(return_value: i32) -> i32;
@@ -256,6 +269,9 @@ where
             #[cfg(not(feature = "unmangled-names"))]
             use crate::arm::{__aeabi_idiv0, __aeabi_ldiv0};
 
+            // SAFETY: overrides must follow RTABI, and may return any value or raise a signal.
+            // RTABI also allows throwing, but that is unsupported because this is not
+            // `aapcs-unwind`.
             #[allow(unused_unsafe)]
             let quo = unsafe {
                 match T::BITS {
@@ -272,13 +288,30 @@ where
             };
             quo
         }
-        // Windows on 32 bit ARM: LLVM triggers `STATUS_INTEGER_DIVIDE_BY_ZERO`. See `LowerDIV_Windows`, `WIN__DBZCHK`, and `__brkdiv0` in `llvm-project/llvm/lib/Target/ARM/`, `0xdef9` translates to `udf #249`.
+        // Windows on 32 bit ARM: LLVM triggers `STATUS_INTEGER_DIVIDE_BY_ZERO`. See
+        // `LowerDIV_Windows`, `WIN__DBZCHK`, and `__brkdiv0` in
+        // `llvm-project/llvm/lib/Target/ARM/`, `0xdef9` translates to `udf #249`.
         all(target_arch = "arm", target_env = "msvc") => {
             // SAFETY: `udf #249` only traps
             unsafe { core::arch::asm!("udf #249", options(nomem, nostack)) };
             quo
         }
-        // Apple on 32 bit ARM does not use RTABI. PowerPC does not trap and returns with an unspecified RT (Power ISA, Book I, "Fixed-Point Arithmetic Instructions"). LoongArch: "When the divisor is 0, the result can be any value, but no exception will be triggered" (LoongArch Reference Manual Volume 1). In these cases and by default, we return the saturating quotient.
+        // Apple on 32 bit ARM: does not use RTABI.
+
+        // PowerPC: does not trap and returns with an unspecified RT (Power ISA, Book I,
+        // "Fixed-Point Arithmetic Instructions").
+
+        // LoongArch: "When the divisor is 0, the result can be any value, but no exception will be
+        // triggered" (LoongArch Reference Manual Volume 1). GCC and LLVM can add a `break 7` check,
+        // which Linux reports as `SIGFPE`, but it is off by default except in GCC at `-O0` and
+        // `-Og`
+        // (https://gcc.gnu.org/onlinedocs/gcc/LoongArch-Options.html#index-mcheck-zero-division).
+
+        // C-SKY without `hwdiv`: libgcc uses `trap 3`, but Linux uses that for reading the TLS
+        // pointer (`csky_get_tls` in `arch/csky/kernel/entry.S`) and resumes without raising a
+        // signal.
+
+        // In these cases and by default, we return the saturating quotient.
         _ => quo,
     }
 }
