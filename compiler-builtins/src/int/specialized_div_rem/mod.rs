@@ -53,6 +53,13 @@ mod norm_shift;
 #[macro_use]
 mod binary_long;
 
+// used on AVR and MSP430
+#[allow(unused_imports)]
+#[cfg(not(feature = "unstable-public-internals"))]
+pub(crate) use self::binary_long::slice_single_shift_binary_long;
+#[cfg(feature = "unstable-public-internals")]
+pub use self::binary_long::slice_single_shift_binary_long;
+
 #[macro_use]
 mod delegate;
 
@@ -413,8 +420,6 @@ unsafe fn u64_by_u64_div_rem(duo: u64, div: u64) -> (u64, u64) {
 
 // u128
 core::cfg_select! {
-    // u128_divide_sparc is specially configured
-    any(target_arch = "sparc", target_arch = "sparc64") => {}
     // use `asymmetric` instead of `trifecta` on x86_64
     all(feature = "arch", target_arch = "x86_64") => {
         /// Divides `duo` by `div` and returns a tuple of the quotient and the remainder.
@@ -468,6 +473,17 @@ core::cfg_select! {
             u64_by_u64_div_rem,
             u32,
             u64,
+            u128,
+        );
+    }
+    // u128_divide_sparc is specially configured
+    any(target_arch = "sparc", target_arch = "sparc64") => {}
+    // These have very little program memory, and variable shifts are expensive
+    any(target_arch = "avr", target_arch = "msp430") => {
+        impl_single_shift_binary_long!(
+            u128_div_rem,
+            zero_div_fn,
+            slice_single_shift_binary_long,
             u128,
         );
     }
@@ -528,6 +544,14 @@ core::cfg_select! {
             u64,
         );
     }
+    any(target_arch = "avr", target_arch = "msp430") => {
+        impl_single_shift_binary_long!(
+            u64_div_rem,
+            zero_div_fn,
+            slice_single_shift_binary_long,
+            u64,
+        );
+    }
     // if there isn't a 64 bit division instruction on a 64 bit architecture, use full binary long
     // division
     target_pointer_width = "64" => {
@@ -551,6 +575,14 @@ core::cfg_select! {
 
 // u32
 core::cfg_select! {
+    any(target_arch = "avr", target_arch = "msp430") => {
+        impl_single_shift_binary_long!(
+            u32_div_rem,
+            zero_div_fn,
+            slice_single_shift_binary_long,
+            u32,
+        );
+    }
     // TODO optimize m68k when https://github.com/llvm/llvm-project/issues/253834 and
     // https://github.com/llvm/llvm-project/issues/224385 is fixed, also
     // need normalization shift option for `impl_asymmetric` because 68010 doesn't have CLZ.

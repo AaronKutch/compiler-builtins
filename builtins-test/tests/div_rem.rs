@@ -12,7 +12,7 @@ use compiler_builtins::int::sdiv::{
 };
 use compiler_builtins::int::udiv::{
     __udivdi3, __udivmoddi4, __udivmodsi4, __udivmodti4, __udivsi3, __udivti3, __umoddi3,
-    __umodsi3, __umodti3, u128_divide_sparc,
+    __umodsi3, __umodti3, slice_single_shift_binary_long, u128_divide_sparc,
 };
 use compiler_builtins::support::Int;
 
@@ -183,6 +183,39 @@ fn divide_sparc() {
             );
         }
     });
+}
+
+/// Creates tests for the algorithm that is used on AVR and MSP430, since those targets cannot run
+/// these tests
+macro_rules! single_shift {
+    ($($uX:ident, $test_name:ident);* $(;)?) => {
+        $(
+            #[test]
+            fn $test_name() {
+                fuzz_2(N, |lhs: $uX, rhs: $uX| {
+                    let mut rem = [0; size_of::<$uX>()];
+                    let mut quo = lhs.to_le_bytes();
+                    // SAFETY: the slices have equal lengths between 1 and 31 bytes
+                    let zero_div = unsafe {
+                        slice_single_shift_binary_long(&mut rem, &mut quo, &rhs.to_le_bytes())
+                    };
+                    let found = ($uX::from_le_bytes(quo), $uX::from_le_bytes(rem), zero_div);
+                    let expected = if rhs == 0 {
+                        (if lhs == 0 { 0 } else { $uX::MAX }, lhs, true)
+                    } else {
+                        (lhs / rhs, lhs % rhs, false)
+                    };
+                    assert_eq!(found, expected, "{lhs} / {rhs}");
+                });
+            }
+        )*
+    };
+}
+
+single_shift! {
+    u32, divide_single_shift_32;
+    u64, divide_single_shift_64;
+    u128, divide_single_shift_128;
 }
 
 /// How the quotient of division-by-zero behaves on this target. See `zero_div_fn` in
